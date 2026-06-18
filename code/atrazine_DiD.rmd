@@ -1,0 +1,1426 @@
+---
+title: "atrazine_DiD"
+author: "Xindi Lin"
+date: "2026-01-08"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(dplyr)
+library(zoo)
+library(qte)
+library(did)
+library(sf)
+library(ggplot2)
+library(tigris)
+library(rnaturalearthdata)
+library(GpGp)
+library(quantreg)
+library(tidyr)
+library(patchwork)
+library(scico)
+
+```
+
+### load and preprocess data
+
+```{r}
+file_path <- "/Users/xindilin/Desktop/DiD_pesticide/R Code/cleaned_Atrizine_data_all.csv"
+command <- paste("brctl download", shQuote(file_path))
+system(command) 
+atrazine_data <- read.csv(file_path)
+```
+
+```{r}
+atrazine_data$Sample.Collection.Date <- as.Date(atrazine_data$Sample.Collection.Date, format = "%m/%d/%Y")
+atrazine_data$Year <- format(atrazine_data$Sample.Collection.Date, format = "%Y")
+atrazine_data$Year <- as.numeric(atrazine_data$Year)
+```
+
+```{r}
+atrazine_data_no_hd833 <- atrazine_data %>%
+  filter(WI.Unique.Well.. != "HD833")
+```
+
+```{r}
+write.csv(atrazine_data_no_hd833,"/Users/xindilin/Desktop/DiD_pesticide/DiD_Github_code/data/cleaned_Atrizine_data_all.csv",row.names = FALSE)
+```
+
+
+### TOC
+
+#### visualize PA area
+
+```{r}
+# 1. Read your uploaded shapefile
+# The sf package will automatically read the associated .dbf, .prj, etc.
+atrazine_areas <- st_read("prohibition_shp/Atrazine_prohibition_areas_all.shp")
+
+# 2. Fetch a base map of Wisconsin
+# We use county boundaries here as they provide great geographic context
+# cb = TRUE downloads cartographic boundaries (looks cleaner for plotting)
+wi_counties <- counties(state = "WI", cb = TRUE, class = "sf")
+
+# 3. Align the Coordinate Reference Systems (CRS)
+# CRITICAL STEP: Your shapefile and the tigris map likely use different 
+# coordinate systems. We must transform the Wisconsin map to match your 
+# Atrazine shapefile so they line up perfectly.
+# wi_counties <- st_transform(wi_counties, st_crs(atrazine_areas))
+atrazine_areas_4326 <- st_transform(atrazine_areas, 4326)
+wi_counties_4326 <- st_transform(wi_counties, 4326)
+```
+
+```{r}
+# 4. Plot the map
+ggplot() +
+  # Draw the Wisconsin county base map
+  # geom_sf(data = wi_counties, fill = "#f9f9f9", color = "gray60", size = 0.3) +
+  geom_sf(data = wi_counties, fill = "ivory", color = "gray60", size = 0.3) +
+  
+  # Draw the Atrazine prohibition areas on top
+  # We use alpha = 0.6 to make them slightly transparent
+  # geom_sf(data = atrazine_areas, fill = "red", color = "darkred", alpha = 0.6) +
+  geom_sf(data = atrazine_areas,
+          aes(fill = "Wisconsin Atrazine Prohibition Areas"),
+          color = "brown") +
+  scale_fill_manual(values = c("Wisconsin Atrazine Prohibition Areas" = "brown"),
+                    name = NULL) +
+
+  # Add labels and formatting
+  labs(
+    # title = "Atrazine Prohibition Areas in Wisconsin",
+    # subtitle = "Shapefile data overlay on Wisconsin counties",
+    # caption = "Data source: User Uploaded Shapefile"
+  ) +
+  theme_void() +
+  theme(
+    plot.title   = element_text(face = "bold", size = 14),
+    legend.position      = c(1, -0.05),          # inside lower-right
+    legend.justification = c("right", "bottom"),
+    legend.background    = element_rect(fill = "white", color = NA),
+    legend.key           = element_rect(fill = NA, color = NA),
+    legend.text          = element_text(size = 13,face = "bold"),
+    plot.margin = margin(t=5, r=5, b=80, l=5)
+  )
+  # theme(
+  #   plot.title = element_text(face = "bold", size = 14)
+  #   # ,
+  #   # panel.grid.major = element_line(color = "gray90")
+  # ) 
+ggsave("atrazine_prohibition_area.png", width = 6, height = 6, dpi = 150)
+```
+```{r}
+
+```
+
+#### trend of atrazine, de, dei, and dia
+
+```{r}
+mean_DiD_CI_no_hd833 <- read.csv("~/Desktop/DiD_pesticide/R Code/mean_DiD_CI_no_hd833.csv")
+```
+
+```{r}
+chemical_colors <- c(
+  "ATRAZINE"              = "#2b2b2b",
+  "DE-ETHYL ATRAZINE"     = "#4a5a38",
+  "DEISOPROPYL ATRAZINE"  = "#8a7040",
+  "DIAMINO ATRAZINE"      = "#c47878"
+)
+
+# Title-case panel labels matching the figure
+chem_labels <- c(
+  "ATRAZINE"              = "Atrazine",
+  "DE-ETHYL ATRAZINE"     = "De-ethyl atrazine",
+  "DEISOPROPYL ATRAZINE"  = "Deisopropyl atrazine",
+  "DIAMINO ATRAZINE"      = "Diamino atrazine"
+)
+
+chemicals_ordered <- names(chem_labels)
+```
+
+```{r}
+ggplot(data = mean_DiD_CI_no_hd833, aes(x = Year, y = Did, color = Chemical)) +
+  geom_hline(yintercept = 0, color = "gray20", linewidth = 0.6, linetype = "dashed") +
+  geom_hline(yintercept = mean_DiD_CI_no_hd833[mean_DiD_CI_no_hd833$Chemical=="ATRAZINE" & mean_DiD_CI_no_hd833$Year==2025,"Did"], color = "gray20", linewidth = 0.6, linetype = "dashed") +
+  # --- double-headed arrow ---
+  annotate("segment",
+           x = 2026, xend = 2026,
+           y = 0,
+           yend = mean_DiD_CI_no_hd833[mean_DiD_CI_no_hd833$Chemical=="ATRAZINE" &
+                                        mean_DiD_CI_no_hd833$Year==2025, "Did"],
+           arrow = arrow(ends = "both", type = "closed",
+                         length = unit(0.08, "inches")),
+           color = "black", linewidth = 1) +
+  # --- label to the right of the arrow ---
+  annotate("text",
+           x = 2026.5,
+           y = mean_DiD_CI_no_hd833[mean_DiD_CI_no_hd833$Chemical=="ATRAZINE" &
+                                     mean_DiD_CI_no_hd833$Year==2025, "Did"] / 2 ,
+           label = "Prohibition\narea (PA)\neffect",
+           hjust = 0, size = 5, color = "black") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.5, shape = 16) +
+  scale_color_manual(values = chemical_colors, labels = chem_labels, name = NULL) +
+  scale_x_continuous(breaks = seq(1995, 2025, by = 5)) +
+  coord_cartesian(clip = "off") +
+  labs(x = "Year", y = "DiD [\u03bcg/L]") +
+  theme_minimal() +
+  theme(
+  legend.position      = c(0.99, 0.99),
+  legend.justification = c("right", "top"),
+  legend.background    = element_rect(fill = "white", color = NA),
+  legend.key           = element_blank(),
+  legend.text          = element_text(size = 16),
+  axis.title.x  = element_text(size = 16, family = "Arial"),
+  axis.title.y  = element_text(size = 16, family = "Arial"),
+  axis.text.x   = element_text(size = 15, color = "black"),
+  axis.text.y   = element_text(size = 15, color = "black"),
+  plot.margin   = margin(t = 5, r = 80, b = 5, l = 5)
+)
+  # theme(
+  #   legend.position      = c(0.8, 0.8),
+  #   legend.justification = c("right", "top"),
+  #   legend.background    = element_blank(),
+  #   legend.key           = element_blank(),
+  #   legend.text          = element_text(size = 9)
+  # )
+
+ggsave("did_summary.png", width = 6.2, height = 4.8, dpi = 150)
+```
+
+
+
+### visualize data summary (prohibition area)
+
+#### Calculate cumulative PA areas
+
+```{r}
+atrazine_data_no_hd833_PA_area <- atrazine_data_no_hd833[,c('PA_ID_2', 'SHAPE_area_2', 'Year.add')]
+atrazine_data_no_hd833_PA_area <- unique(atrazine_data_no_hd833_PA_area)
+
+annual_area <- atrazine_data_no_hd833_PA_area %>% 
+  group_by(Year.add) %>% 
+  summarize(area=sum(SHAPE_area_2,na.rm = TRUE)) %>% 
+  arrange(Year.add)
+
+
+annual_area <- annual_area %>%
+  mutate(cumulative_area = cumsum(area)) 
+
+# Create the full range of years (1986 to 2025)
+year_range <- tibble(Year = 1986:2025)
+
+# Reindex, forward fill, and fill remaining NAs with 0
+annual_area <- year_range %>%
+  # Left join matches the reindex behavior 
+  left_join(annual_area, by = c("Year" = "Year.add")) %>%
+  # Forward fill the missing cumulative area values (.ffill)
+  fill(cumulative_area, .direction = "down") %>%
+  # Fill any leading NAs with 0 (.fillna(0))
+  replace_na(list(cumulative_area = 0))
+
+annual_area <- annual_area[,c("Year", "cumulative_area")]
+annual_area$cumulative_area <- annual_area$cumulative_area/1e6
+```
+
+```{r}
+df_ca_full <- annual_area
+colnames(df_ca_full) <- c("Year add", "Cumulative Area")
+```
+
+#### Count Atrazine Detection
+
+```{r}
+detection_counts <- function(df, storet = '39033') {
+  
+  # 1. Filter by storet code
+  dfa <- df %>%
+    filter(Storet.Parameter.Code == as.character(storet))
+  
+  # 2. Categorize rows and calculate everything at once
+  summarized_df <- dfa %>%
+    # Create flags for your complex boolean conditions
+    mutate(
+      is_PA = (distance < 1) & 
+              ((Year <= 1993 & Year.add == 1993) | (Year > 1993 & Year > Year.add)),
+      is_non_pa = (distance > 1) | 
+                  (distance < 1 & Year < Year.add)
+    ) %>%
+    # Group by year to aggregate
+    group_by(Year) %>%
+    summarise(
+      # PA metrics
+      pa = mean(Sample.Analytical.Result.Amount[is_PA], na.rm = TRUE),
+      n_p = sum(!is.na(Sample.Analytical.Result.Amount[is_PA])),
+      n_p_nz = sum(Sample.Analytical.Result.Amount[is_PA] > 0, na.rm = TRUE),
+      
+      # Non-PA metrics
+      non_pa = mean(Sample.Analytical.Result.Amount[is_non_pa], na.rm = TRUE),
+      n_np = sum(!is.na(Sample.Analytical.Result.Amount[is_non_pa])),
+      n_np_nz = sum(Sample.Analytical.Result.Amount[is_non_pa] > 0, na.rm = TRUE),
+      
+      # All metric
+      all = n(),
+      
+      .groups = 'drop'
+    )
+  
+  # 3. Create the continuous year range and join
+  # np.arange(1985, 2026) in Python yields 1985 to 2025. In R, that is 1985:2025
+  year_range <- tibble(Year = 1985:2025)
+  
+  mean_df <- year_range %>%
+    left_join(summarized_df, by = "Year") %>%
+    # Replace NAs with 0 for count columns (equivalent to pandas fillna)
+    mutate(across(c(n_p, n_p_nz, n_np, n_np_nz, all), ~replace_na(.x, 0)))
+  
+  return(mean_df)
+}
+```
+
+#### make plot
+```{r}
+mean_at = detection_counts(atrazine_data_no_hd833, storet='39033')
+mean_dea = detection_counts(atrazine_data_no_hd833, storet='46373')
+mean_dei = detection_counts(atrazine_data_no_hd833, storet='46374')
+mean_dia = detection_counts(atrazine_data_no_hd833, storet='4442')
+```
+
+```{r}
+mean_df <- mean_at
+```
+
+```{r}
+# ============================================================
+# COLORS — cm.batlow(np.linspace(0,1,12)), indices 1, 4, 6
+# ============================================================
+batlow12 <- scico(12, palette = "batlow")
+col1 <- batlow12[2]   # index 1 (0-based) → [2] in R  — navy blue
+col4 <- batlow12[5]   # index 4 (0-based) → [5] in R  — green
+col6 <- batlow12[7]   # index 6 (0-based) → [7] in R  — olive/golden
+
+# Bake alpha into fill color against a white background (makes legends clean)
+blend <- function(hex, a) {
+  m <- col2rgb(hex) / 255
+  rgb(a * m[1] + (1 - a), a * m[2] + (1 - a), a * m[3] + (1 - a))
+}
+
+# ============================================================
+# SUBPLOT 1
+# Requires mean_df with columns: Year, n_p, n_p_nz, n_np, n_np_nz, pa, non_pa
+# ============================================================
+bw <- 0.4
+
+# Scale factor: maps sample counts onto the concentration axis
+scale1 <- max(c(mean_df$n_p, mean_df$n_np), na.rm = TRUE) /
+          max(c(mean_df$non_pa, mean_df$pa), na.rm = TRUE) * 1.05
+
+bar_fills1 <- c(
+  "Atrazine samples in PA"      = blend(col1, 0.25),
+  "Atrazine detects in PA"      = blend(col1, 0.65),
+  "Atrazine samples outside PA" = blend(col6, 0.25),
+  "Atrazine detects outside PA" = blend(col6, 0.65)
+)
+
+# Samples rows first so detects render on top (mimics matplotlib layering)
+bar1 <- bind_rows(
+  mean_df |> transmute(x = Year - bw/2, y = n_p    / scale1, grp = "Atrazine samples in PA"),
+  mean_df |> transmute(x = Year + bw/2, y = n_np   / scale1, grp = "Atrazine samples outside PA"),
+  mean_df |> transmute(x = Year - bw/2, y = n_p_nz / scale1, grp = "Atrazine detects in PA"),
+  mean_df |> transmute(x = Year + bw/2, y = n_np_nz / scale1, grp = "Atrazine detects outside PA")
+) |>
+  mutate(grp = factor(grp, levels = names(bar_fills1)))
+
+p1 <- ggplot() +
+  # --- Bars (identity so manual x offsets are respected) ---
+  geom_col(data = bar1, aes(x = x, y = y, fill = grp),
+           width = bw, position = "identity") +
+  # --- non_pa concentration line ---
+  geom_line( data = mean_df, aes(x = Year, y = non_pa), color = col1, linewidth = 0.8) +
+  geom_point(data = mean_df, aes(x = Year, y = non_pa), color = col1, size = 2) +
+  # --- pa concentration line: dashed before 1993, solid+points after ---
+  geom_line( data = filter(mean_df, Year <= 1993), aes(x = Year, y = pa),
+             color = col6, linetype = "dashed", linewidth = 0.8) +
+  geom_line( data = filter(mean_df, Year >= 1993), aes(x = Year, y = pa),
+             color = col6, linewidth = 0.8) +
+  geom_point(data = filter(mean_df, Year >= 1993), aes(x = Year, y = pa),
+             color = col6, size = 2) +
+  # --- Scales ---
+  scale_fill_manual(values = bar_fills1, name = NULL) +
+  scale_x_continuous(limits = c(1987, 2025), breaks = seq(1990, 2025, by = 5)) +
+  scale_y_continuous(
+    limits = c(-0.1,1.6),
+    name = expression("Mean Concentration ["*mu*"g/L]"),
+    expand = expansion(mult = c(0, 0.05)),
+    sec.axis = sec_axis(~ . * scale1, name = "Number of samples")
+  ) +
+  labs(x = "Year") +
+  guides(fill = guide_legend(ncol = 1)) +
+  theme_classic(base_size = 12) +
+  theme(
+    legend.position    = c(0.73, 0.72),
+    legend.background  = element_blank(),
+    legend.key.size    = unit(0.45, "cm"),
+    legend.text        = element_text(size = 12),
+    axis.title         = element_text(size = 16),
+    axis.text          = element_text(size = 14),
+    axis.line.y.right  = element_line(),
+    axis.ticks.y.right = element_line(),
+    axis.text.y.right  = element_text(size = 14)
+  )
+
+# ============================================================
+# SUBPLOT 2
+# Requires:
+#   df_ca_full  — columns `Year add`, `Cumulative Area`
+#   mean_at, mean_dea, mean_dei, mean_dia — columns Year, all
+# ============================================================
+stacked <- bind_rows(
+  mean_at  |> transmute(Year, count = all, compound = "Atrazine"),
+  mean_dea |> transmute(Year, count = all, compound = "De-ethyl atrazine"),
+  mean_dei |> transmute(Year, count = all, compound = "Deisopropyl atrazine"),
+  mean_dia |> transmute(Year, count = all, compound = "Diamino atrazine")
+) |>
+  mutate(compound = factor(compound, levels = c(
+    "Atrazine", "De-ethyl atrazine", "Deisopropyl atrazine", "Diamino atrazine"
+  )))
+
+# Scale factor: maps stacked sample totals onto the cumulative area axis
+scale2 <- stacked |>
+  group_by(Year) |>
+  summarise(total = sum(count, na.rm = TRUE)) |>
+  pull(total) |>
+  max(na.rm = TRUE) /
+  max(df_ca_full[["Cumulative Area"]], na.rm = TRUE) * 1.05
+
+green_fills <- c(
+  "Atrazine"             = blend(col4, 0.99),
+  "De-ethyl atrazine"    = blend(col4, 0.75),
+  "Deisopropyl atrazine" = blend(col4, 0.50),
+  "Diamino atrazine"     = blend(col4, 0.25)
+)
+
+p2 <- ggplot() +
+  geom_col(data = stacked,
+           aes(x = Year, y = count / scale2, fill = compound),
+           width = 0.8, position = "stack") +
+  geom_line(data = df_ca_full,
+            aes(x = `Year add`, y = `Cumulative Area`),
+            color = "black", linewidth = 1.2, alpha = 0.7) +
+  scale_fill_manual(values = green_fills, name = NULL) +
+  scale_x_continuous(limits = c(1987, 2025), breaks = seq(1990, 2025, by = 5)) +
+  scale_y_continuous(
+    name = expression("Cumulative PA [km"^2*"]"),
+    expand = expansion(mult = c(0, 0.05)),
+    sec.axis = sec_axis(~ . * scale2, name = "Number of samples")
+  ) +
+  labs(x = "Year") +
+  guides(fill = guide_legend(nrow = 1)) +
+  theme_classic(base_size = 12) +
+  theme(
+    legend.position    = "bottom",
+    legend.background  = element_blank(),
+    legend.key.size    = unit(0.45, "cm"),
+    legend.text        = element_text(size = 12),
+    axis.title         = element_text(size = 16),
+    axis.text          = element_text(size = 14),
+    axis.line.y.right  = element_line(),
+    axis.ticks.y.right = element_line(),
+    axis.text.y.right  = element_text(size = 14)
+  )
+
+# ============================================================
+# COMBINE
+# ============================================================
+p1 / p2 + plot_layout(heights = c(1, 1))
+
+ggsave("dataset_statistics2_RStudio.png", width = 10, height = 7.5, dpi = 150)
+```
+
+
+### define estimation function
+
+```{r}
+# ---------------------------------------------------------------------------
+# (iii) Helper functions lifted out of calc_did so they are reusable
+# ---------------------------------------------------------------------------
+
+# Aggregation: mean when q = NULL, otherwise the q-th quantile
+agg_func <- function(x, q = NULL) {
+  if (is.null(q)) {
+    if (length(x) > 0) mean(x, na.rm = TRUE) else NA_real_
+  } else {
+    if (length(x) > 0) quantile(x, probs = q, na.rm = TRUE) else NA_real_
+  }
+}
+
+# Sparsity estimate: (Q(tau+h) - Q(tau-h)) / (2h)  ≈  1 / f(Q(tau))
+estimate_sparsity <- function(y, tau) {
+  y <- y[!is.na(y)]
+  n <- length(y)
+  if (n < 5) return(NA_real_)
+  h       <- bandwidth.rq(tau, n, hs = TRUE)
+  q_upper <- quantile(y, probs = min(tau + h, 1), type = 7, na.rm = TRUE)
+  q_lower <- quantile(y, probs = max(tau - h, 0), type = 7, na.rm = TRUE)
+  as.numeric((q_upper - q_lower) / (2 * h))
+}
+
+# Variance of the mean or quantile estimator
+# q = NULL  →  sample variance of the mean  (var(x)/n)
+# q numeric →  Maritz-Jarrett quantile variance  (q(1-q) * s^2 / n)
+est_var <- function(x, q = NULL) {
+  if (is.null(q)) {
+    if (length(x) > 1) var(x, na.rm = TRUE) / sum(!is.na(x)) else NA_real_
+  } else {
+    n <- sum(!is.na(x))
+    if (n < 10) return(NA_real_)
+    s <- estimate_sparsity(x, q)
+    (q * (1 - q) * s^2) / n
+  }
+}
+```
+
+```{r}
+# ---------------------------------------------------------------------------
+# Helper function to calculate the Difference-in-Differences (DiD) logic.
+# Unifies mean and quantile estimation to avoid code duplication.
+# ---------------------------------------------------------------------------
+calc_did <- function(df, storet = "39033", q = NULL) {
+
+  # Filter for the specific Storet Parameter Code
+  dfa <- df %>% filter(`Storet.Parameter.Code` == as.character(storet))
+
+  year_range <- 1985:2026
+
+  # Initialize results dataframe
+  # (i) n_ columns record the sample size of each subgroup for every year
+  did_df <- data.frame(
+    Year          = year_range,
+    Y_treated_t   = NA_real_,   # treated mean/quantile at time t
+    Y_control_t   = NA_real_,   # control mean/quantile at time t
+    Y_treated_pre = NA_real_,   # treated baseline (pre)
+    Y_control_pre = NA_real_,   # control baseline (pre)
+    Did           = NA_real_,   # point estimate
+    Varpat        = NA_real_,   # variance: treated at time t
+    Vart          = NA_real_,   # variance: control at time t
+    Varpat0       = NA_real_,   # variance: treated baseline
+    Vart0         = NA_real_,   # variance: control baseline
+    SE            = NA_real_,   # standard error of DiD
+    n_treated_t   = NA_integer_, # n in treated group at time t
+    n_treated_pre = NA_integer_, # n in treated pre-treatment baseline
+    n_control_t   = NA_integer_, # n in control group at time t
+    n_control_pre = NA_integer_  # n in control pre-treatment baseline
+  )
+
+  # --- Start Year Loop ---
+  for (i in seq_along(year_range)) {
+    yr <- year_range[i]
+
+    # --- Treated group at time t ---
+    if (yr <= 1993) {
+      treated_t <- dfa %>% filter(Year == yr, distance < 1, `Year.add` == 1993)
+    } else {
+      treated_t <- dfa %>% filter(Year == yr, distance < 1, Year > `Year.add`)
+    }
+
+    # --- Control group at time t ---
+    control_t <- dfa %>% filter(Year == yr, distance > 1)
+
+    # --- Pre-treatment baselines inside of PA ---
+    if (yr <= 1993) {
+      treated_pre <- dfa %>% filter(Year < yr, distance < 1, `Year.add` == 1993)
+    } else {
+      treated_pre <- dfa %>% filter(Year < yr, distance < 1, Year < `Year.add`)
+    }
+
+    # --- Pre-treatment baseline outside of PA ---
+    control_pre <- dfa %>% filter(Year < yr, distance > 1)
+
+    # (i) Record sample sizes for all years
+    cnt_t   <- sum(!is.na(treated_t$`Sample.Analytical.Result.Amount`))
+    cnt_c   <- sum(!is.na(control_t$`Sample.Analytical.Result.Amount`))
+    cnt_pat0 <- sum(!is.na(treated_pre$`Sample.Analytical.Result.Amount`))
+    cnt_c0   <- sum(!is.na(control_pre$`Sample.Analytical.Result.Amount`))
+
+    did_df$n_treated_t[i]   <- cnt_t
+    did_df$n_treated_pre[i] <- cnt_pat0
+    did_df$n_control_t[i]   <- cnt_c
+    did_df$n_control_pre[i] <- cnt_c0
+
+    # Calculate values and variances of each subgroup
+    did_df$Y_control_pre[i] <- agg_func(control_pre$`Sample.Analytical.Result.Amount`, q)
+    did_df$Y_control_t[i]   <- agg_func(control_t$`Sample.Analytical.Result.Amount`,   q)
+    did_df$Y_treated_pre[i] <- agg_func(treated_pre$`Sample.Analytical.Result.Amount`, q)
+    did_df$Y_treated_t[i]   <- agg_func(treated_t$`Sample.Analytical.Result.Amount`,   q)
+
+    did_df$Vart0[i]   <- est_var(control_pre$`Sample.Analytical.Result.Amount`, q)
+    did_df$Vart[i]    <- est_var(control_t$`Sample.Analytical.Result.Amount`,   q)
+    did_df$Varpat0[i] <- est_var(treated_pre$`Sample.Analytical.Result.Amount`, q)
+    did_df$Varpat[i]  <- est_var(treated_t$`Sample.Analytical.Result.Amount`,   q)
+
+    # Logic for DiD calculation
+    if (yr >= 1994) {
+      # (ii) All four subgroups must have >= 10 observations
+      if (cnt_t >= 10 && cnt_c >= 10 && cnt_pat0 >= 10 && cnt_c0 >= 10) {
+        did_df$Did[i] <- (did_df$Y_treated_t[i] - did_df$Y_treated_pre[i]) -
+                         (did_df$Y_control_t[i] - did_df$Y_control_pre[i])
+        did_df$SE[i]  <- sqrt(did_df$Varpat[i] + did_df$Varpat0[i] +
+                              did_df$Vart[i]   + did_df$Vart0[i])
+      }
+    }
+  }
+
+  # Interpolate Did and SE (na.approx: linear, does not extrapolate past edges)
+  did_df_interp   <- did_df
+  cols_to_interp  <- c("Y_treated_t", "Y_control_t", "Y_treated_pre", "Y_control_pre", "Did", "SE")
+  # n_ columns are raw counts — copy as-is, do not interpolate
+
+  did_df_interp[cols_to_interp] <- lapply(did_df[cols_to_interp], function(x) {
+    if (sum(!is.na(x)) > 1) na.approx(x, na.rm = FALSE) else x
+  })
+
+  # Flag years where Did was NA (n < 10 in some group) and got linearly interpolated
+  did_df_interp$Interpolated <- is.na(did_df$Did) & !is.na(did_df_interp$Did)
+
+  # Drop edge years that na.approx could not fill (no neighbour on one side).
+  # These have Did = NA and Interpolated = FALSE, which would cause make_solid_segments
+  # to mis-classify them as observed points and produce NA warnings in plots.
+  did_df_interp <- did_df_interp[!is.na(did_df_interp$Did), ]
+
+  return(list(original = did_df, interpolated = did_df_interp))
+}
+```
+
+```{r}
+did_quantile <- function(df, storet = "39033", q = 0.9) {
+  calc_did(df, storet, q)
+}
+
+did_mean <- function(df, storet = "39033") {
+  calc_did(df, storet, q = NULL)
+}
+```
+
+```{r}
+# Assigns a unique solid_seg ID to each consecutive run of observed (non-interpolated) years.
+# geom_line uses group = solid_seg so it cannot draw a bridging line across interpolated gaps.
+make_solid_segments <- function(df, group_vars = character(0)) {
+  df %>%
+    group_by(across(all_of(group_vars))) %>%
+    arrange(Year, .by_group = TRUE) %>%
+    mutate(
+      solid_seg = {
+        is_obs  <- !Interpolated
+        # New segment whenever: year is non-consecutive OR Interpolated status changes
+        boundary <- c(TRUE, diff(Year) > 1L | (is_obs[-length(is_obs)] != is_obs[-1]))
+        cumsum(boundary)
+      }
+    ) %>%
+    ungroup()
+}
+```
+
+
+### Full Data Analysis
+
+Not techinically full data because we have already remove some measurements. Full data here means analysis with HD833.
+
+#### average treatment effect
+
+```{r}
+df_Storet_Description <- data.frame(Storet.Code = c("39033", "46373", "46374", "4442"), 
+                                    Storet.Description = c("ATRAZINE","DE-ETHYL ATRAZINE","DEISOPROPYL ATRAZINE","DIAMINO ATRAZINE"))
+```
+
+##### inference
+
+```{r}
+mean_data_different_storet <- lapply(1:nrow(df_Storet_Description), function(i) {
+  code <- df_Storet_Description$Storet.Code[i]
+  desc <- df_Storet_Description$Storet.Description[i]
+
+  # Run mean DiD
+  res <- did_mean(atrazine_data, storet = code)
+
+  # Extract interpolated df and add the name for faceting
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(Chemical = desc)
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Chemical")
+```
+
+##### plot
+
+```{r}
+visible_greens <- colorRampPalette(c("palegreen2", "darkgreen"))(4)
+
+ggplot(mean_data_different_storet, aes(x = Year, y = Did, color = Chemical, fill = Chemical)) +
+  geom_hline(yintercept = 0, linetype = "22", color = "red") +
+  # CI ribbon fill (no border — border is drawn separately below)
+  geom_ribbon(aes(ymin = Did - 1.96*SE, ymax = Did + 1.96*SE), alpha = 0.2, color = NA) +
+  # CI bound lines: dashed for all years, solid overlay where directly estimated
+  geom_line(aes(y = Did - 1.96*SE), linewidth = 0.2, linetype = "22") +
+  geom_line(aes(y = Did + 1.96*SE), linewidth = 0.2, linetype = "22") +
+  geom_line(data = ~filter(.x, !Interpolated),
+            aes(y = Did - 1.96*SE, group = interaction(Chemical, solid_seg)),
+            linewidth = 0.2, linetype = "solid") +
+  geom_line(data = ~filter(.x, !Interpolated),
+            aes(y = Did + 1.96*SE, group = interaction(Chemical, solid_seg)),
+            linewidth = 0.2, linetype = "solid") +
+  # Estimate line: dashed for all years; solid overlaid where directly estimated (n >= 10)
+  geom_line(linewidth = 0.3, linetype = "22") +
+  geom_line(data = ~filter(.x, !Interpolated), aes(group = interaction(Chemical, solid_seg)),
+            linewidth = 0.3, linetype = "solid") +
+  geom_point(size = 0.5) +
+  scale_color_manual(values = visible_greens) +
+  scale_fill_manual(values = visible_greens) +
+  facet_wrap(~Chemical, scales = "free_y") +
+  labs(
+    title = "Mean DiD Trends by Chemical Code",
+    subtitle = "Solid: estimated (n \u2265 10 in both groups) | 22: interpolated (n < 10)",
+    y = "Estimated Effect"
+  ) +
+  theme_bw()
+```
+
+##### save inference result 
+
+```{r}
+mean_DiD_CI <- mean_data_different_storet[,c("Year","Did","SE","Chemical")]
+mean_DiD_CI$lower <- mean_DiD_CI$Did - 1.96 * mean_DiD_CI$SE
+mean_DiD_CI$upper <- mean_DiD_CI$Did + 1.96 * mean_DiD_CI$SE
+mean_DiD_CI <- mean_DiD_CI[,c("Year","Did","SE","lower","upper","Chemical")]
+```
+
+```{r}
+write.csv(mean_DiD_CI,"~/Desktop/DiD_pesticide/R Code/mean_DiD_CI.csv", row.names = FALSE)
+```
+
+
+#### quantile treatmemt effect
+
+##### inference
+
+```{r}
+target_qs <- c(0.25,0.50, 0.75, 0.90, 0.95, 0.98)
+
+# 2. Run the analysis and combine
+quantiles_data <- lapply(target_qs, function(q_val) {
+  # Run quantile DiD
+  res <- did_quantile(atrazine_data, storet = "39033", q = q_val)
+
+  # Extract interpolated df and add the quantile level
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(Quantile = paste0(q_val * 100, "% Quantile"))
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Quantile")
+```
+
+##### plot
+
+```{r}
+ggplot(quantiles_data, aes(x = Year, y = Did, color = Quantile, fill = Quantile)) +
+  geom_hline(yintercept = 0, linetype = "22") +
+  geom_ribbon(aes(ymin = Did - 1.96*SE, ymax = Did + 1.96*SE), alpha = 0.15) +
+  # 22 line for all years; solid overlaid where directly estimated (n >= 10)
+  geom_line(linewidth = 0.3, linetype = "22") +
+  geom_line(data = ~filter(.x, !Interpolated), aes(group = interaction(Quantile, solid_seg)),
+            linewidth = 0.3, linetype = "solid") +
+  geom_point(size = 0.5) +
+  scale_fill_brewer(palette = "Greens") +
+  scale_color_brewer(palette = "Greens") +
+  facet_wrap(~Quantile, ncol = 2) +
+  labs(
+    title = "Atrazine Quantile DiD Trends",
+    subtitle = "Solid: estimated (n \u2265 10 in both groups) | 22: interpolated (n < 10)",
+    y = "Estimated Effect (mg/L)",
+    x = "Year"
+  ) +
+  theme_minimal()
+```
+
+##### save inference result 
+
+```{r}
+combined_q_data <- lapply(target_qs, function(q_val) {
+  res <- did_quantile(atrazine_data, storet = "39033", q = q_val)
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(
+      Quantile = factor(q_val), # Keep as factor for discrete coloring
+      lower = Did - (1.96 * SE),
+      upper = Did + (1.96 * SE)
+    )
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Quantile")
+```
+
+```{r}
+quantile_DiD_CI <- combined_q_data[,c("Year","Did","SE","lower","upper","Quantile")]
+```
+
+```{r}
+write.csv(quantile_DiD_CI,"~/Desktop/DiD_pesticide/R Code/quantile_DiD_CI.csv", row.names = FALSE)
+```
+
+
+#### Sub-Region Analysis
+
+We want to conduct DiD analysis for the largest continuous prohibition area in Wisconsin consisting of the Dane County, lower Wisconsin River (LWRV), southern Columbia County, and northern Green County prohibition areas in order to show that policy effect of prohibition areas aggregated across the state of Wisconsin is largely the same as the effects determined after accounting for proximal similarities in land use, soil type, and climate,i.e., policy effect is not heterogeneous.
+
+```{r}
+library(dplyr)
+```
+
+```{r}
+df_dane <- atrazine_data %>%
+  filter(PA_ID_2 %in% c(951301L, 91101L, 962301L, 935704L))
+```
+
+```{r}
+df_dane$Sample.Collection.Date <- as.Date(df_dane$Sample.Collection.Date, format = "%m/%d/%Y")
+df_dane$Year <- format(df_dane$Sample.Collection.Date, format = "%Y")
+```
+
+```{r}
+df_Storet_Description <- data.frame(Storet.Code = c("39033", "46373", "46374", "4442"), 
+                                    Storet.Description = c("ATRAZINE","DE-ETHYL ATRAZINE","DEISOPROPYL ATRAZINE","DIAMINO ATRAZINE"))
+```
+
+```{r}
+mean_data_different_storet_dane <- lapply(1:nrow(df_Storet_Description), function(i) {
+  code <- df_Storet_Description$Storet.Code[i]
+  desc <- df_Storet_Description$Storet.Description[i]
+
+  res <- did_mean(df_dane, storet = code)
+
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(Chemical = desc)
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Chemical")
+```
+
+```{r}
+ggplot(mean_data_different_storet_dane, aes(x = Year, y = Did, color = Chemical, fill = Chemical)) +
+  geom_hline(yintercept = 0, linetype = "22", color = "red") +
+  geom_ribbon(aes(ymin = Did - 1.96*SE, ymax = Did + 1.96*SE), alpha = 0.2) +
+  # 22 line for all years; solid overlaid where directly estimated (n >= 10)
+  geom_line(linewidth = 0.3, linetype = "22") +
+  geom_line(data = ~filter(.x, !Interpolated), aes(group = interaction(Chemical, solid_seg)),
+            linewidth = 0.3, linetype = "solid") +
+  geom_point(size = 0.5) +
+  # scale_color_manual(values = visible_greens) +
+  # scale_fill_manual(values = visible_greens) +
+  facet_wrap(~Chemical, scales = "free_y", ncol = 2) +
+  labs(
+    title = "Mean DiD Trends by Chemical Code (Sub-Region)",
+    subtitle = "Solid: estimated (n \u2265 10 in both groups) | 22: interpolated (n < 10)",
+    y = "Estimated Effect"
+  ) +
+  theme_bw()
+```
+
+```{r}
+quantiles_data_dane <- lapply(target_qs, function(q_val) {
+  res <- did_quantile(df_dane, storet = "39033", q = q_val)
+
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(Quantile = paste0(q_val * 100, "% Quantile"))
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Quantile")
+```
+
+```{r}
+ggplot(quantiles_data_dane, aes(x = Year, y = Did, color = Quantile, fill = Quantile)) +
+  geom_hline(yintercept = 0, linetype = "22") +
+  geom_ribbon(aes(ymin = Did - 1.96*SE, ymax = Did + 1.96*SE), alpha = 0.15) +
+  # 22 line for all years; solid overlaid where directly estimated (n >= 10)
+  geom_line(linewidth = 0.3, linetype = "22") +
+  geom_line(data = ~filter(.x, !Interpolated), aes(group = interaction(Quantile, solid_seg)),
+            linewidth = 0.3, linetype = "solid") +
+  geom_point(size = 0.5) +
+  scale_fill_brewer(palette = "Greens") +
+  scale_color_brewer(palette = "Greens") +
+  facet_wrap(~Quantile, ncol = 2) +
+  labs(
+    title = "Atrazine Quantile DiD Trends (Sub-Region)",
+    subtitle = "Solid: estimated (n \u2265 10 in both groups) | 22: interpolated (n < 10)",
+    y = "Estimated Effect (mg/L)",
+    x = "Year"
+  ) +
+  theme_bw()
+```
+
+```{r}
+combined_q_data_dane <- lapply(target_qs, function(q_val) {
+  res <- did_quantile(df_dane, storet = "39033", q = q_val)
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(
+      Quantile = factor(q_val),
+      lower = Did - (1.96 * SE),
+      upper = Did + (1.96 * SE)
+    )
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Quantile")
+```
+
+```{r}
+ggplot(combined_q_data_dane, aes(x = Year, y = Did, color = Quantile, fill = Quantile)) +
+  geom_hline(yintercept = 0, linetype = "22", color = "black", alpha = 0.6) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), color = NA, alpha = 0.1) +
+  # 22 line for all years; solid overlaid where directly estimated (n >= 10)
+  geom_line(linewidth = 0.5, linetype = "22") +
+  geom_line(data = ~filter(.x, !Interpolated), aes(group = interaction(Quantile, solid_seg)),
+            linewidth = 0.5, linetype = "solid") +
+  geom_point(size = 1.2) +
+  scale_color_viridis_d(option = "plasma", end = 0.8, direction = -1) +
+  scale_fill_viridis_d(option = "plasma", end = 0.8, direction = -1) +
+  labs(
+    title = "Atrazine Policy Effect Across the Distribution (Sub-Region)",
+    subtitle = "Solid: estimated (n \u2265 10 in both groups) | 22: interpolated (n < 10)",
+    y = "Estimated Effect (mg/L)",
+    x = "Year",
+    caption = "Note: Overlapping ribbons show 95% Confidence Intervals"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    panel.grid.minor = element_blank()
+  )
+```
+
+```{r}
+quantile_DiD_CI_dane <- combined_q_data_dane[, c("Year", "Did", "SE", "lower", "upper", "Quantile")]
+mean_DiD_CI_dane <- mean_data_different_storet_dane[, c("Year", "Did", "SE", "Chemical")]
+mean_DiD_CI_dane$lower <- mean_DiD_CI_dane$Did - 1.96 * mean_DiD_CI_dane$SE
+mean_DiD_CI_dane$upper <- mean_DiD_CI_dane$Did + 1.96 * mean_DiD_CI_dane$SE
+mean_DiD_CI_dane <- mean_DiD_CI_dane[, c("Year", "Did", "SE", "lower", "upper", "Chemical")]
+```
+
+```{r}
+write.csv(quantile_DiD_CI_dane, "~/Desktop/DiD_pesticide/R Code/quantile_DiD_CI_dane.csv", row.names = FALSE)
+write.csv(mean_DiD_CI_dane, "~/Desktop/DiD_pesticide/R Code/mean_DiD_CI_dane.csv", row.names = FALSE)
+```
+
+
+### diagnosis for high quantile SE from 2014-2017
+
+```{r}
+diag_qs    <- c(0.90, 0.95, 0.98)
+diag_years <- 2013:2018
+
+estimate_sparsity <- function(y, tau) {
+  y <- y[!is.na(y)]
+  n <- length(y)
+  if (n < 5) return(NA_real_)
+  h       <- bandwidth.rq(tau, n, hs = TRUE)
+  q_upper <- quantile(y, probs = min(tau + h, 1), type = 7, na.rm = TRUE)
+  q_lower <- quantile(y, probs = max(tau - h, 0), type = 7, na.rm = TRUE)
+  as.numeric((q_upper - q_lower) / (2 * h))
+}
+
+dfa_diag <- atrazine_data %>% filter(Storet.Parameter.Code == "39033")
+
+diag_rows <- lapply(diag_qs, function(q) {
+  lapply(diag_years, function(yr) {
+    # Replicate the same group definitions as calc_did
+    treated_t   <- dfa_diag %>% filter(Year == yr,  distance < 1, Year > Year.add)
+    control_t   <- dfa_diag %>% filter(Year == yr,  distance > 1)
+    treated_pre <- dfa_diag %>% filter(Year < yr,   distance < 1, Year < Year.add)
+    control_pre <- dfa_diag %>% filter(Year < yr,   distance > 1)
+
+    get_stats <- function(x, label) {
+      x   <- x[!is.na(x)]
+      n   <- length(x)
+      s   <- if (n >= 5) estimate_sparsity(x, q) else NA_real_
+      var <- if (n >= 10) q * (1 - q) * s^2 / n   else NA_real_
+      data.frame(group = label, n = n, sparsity = s, variance = var)
+    }
+
+    vals <- bind_rows(
+      get_stats(treated_t$Sample.Analytical.Result.Amount,   "treated_t"),
+      get_stats(control_t$Sample.Analytical.Result.Amount,   "control_t"),
+      get_stats(treated_pre$Sample.Analytical.Result.Amount, "treated_pre"),
+      get_stats(control_pre$Sample.Analytical.Result.Amount, "control_pre")
+    )
+    vals$quantile <- q
+    vals$year     <- yr
+    vals
+  }) %>% bind_rows()
+}) %>% bind_rows()
+
+diag_rows <- diag_rows[, c("quantile", "year", "group", "n", "sparsity", "variance")]
+print(diag_rows, digits = 4, row.names = FALSE)
+```
+
+```{r}
+# --- Step 2: Identify the extreme values driving sparsity in treated_t ---
+# Large sparsity occurs when bandwidth.rq causes Q(tau+h) to hit the maximum value.
+# Inspect the top-10 observations in treated_t per year to find outlier wells.
+
+cat("=== Top-10 largest values in treated_t per year (2013-2018) ===\n")
+for (yr in 2013:2018) {
+  treated_t <- dfa_diag %>% filter(Year == yr, distance < 1, Year > Year.add)
+  x <- sort(treated_t$Sample.Analytical.Result.Amount, decreasing = TRUE)
+  x <- x[!is.na(x)]
+  top <- head(x, 10)
+  cat(sprintf("Year=%d  n=%d  top10: %s\n", yr, length(x),
+              paste(round(top, 3), collapse = " ")))
+}
+```
+
+```{r}
+# --- Step 3: Trace which well(s) produce the extreme values (> 3 mg/L) ---
+outliers <- dfa_diag %>%
+  filter(distance < 1, Year > Year.add,
+         Year %in% 2013:2018,
+         Sample.Analytical.Result.Amount > 3) %>%
+  select(WI.Unique.Well.., Year, Sample.Analytical.Result.Amount,
+         distance, PA_ID_2, Year.add, County) %>%
+  arrange(Year, desc(Sample.Analytical.Result.Amount))
+
+cat("=== Outlier wells with concentration > 3 mg/L inside PA (2013-2018) ===\n")
+print(outliers, row.names = FALSE)
+
+# Full longitudinal history of each outlier well
+outlier_wells <- unique(outliers$WI.Unique.Well..)
+history <- dfa_diag %>%
+  filter(WI.Unique.Well.. %in% outlier_wells) %>%
+  select(WI.Unique.Well.., Year, Sample.Analytical.Result.Amount,
+         distance, Year.add, County) %>%
+  arrange(WI.Unique.Well.., Year)
+
+cat("\n=== Full concentration history of outlier well(s) ===\n")
+print(history, row.names = FALSE)
+```
+
+```{r}
+# --- Step 4: Illustrate exactly how HD833 inflates the sparsity formula ---
+# sparsity = (Q(tau+h) - Q(tau-h)) / (2h)
+# When tau+h >= 1, Q(tau+h) = max(x) = HD833's reading, producing a huge numerator.
+
+for (yr in 2015:2017) {
+  treated_t <- dfa_diag %>% filter(Year == yr, distance < 1, Year > Year.add)
+  x <- treated_t$Sample.Analytical.Result.Amount[!is.na(treated_t$Sample.Analytical.Result.Amount)]
+  n <- length(x)
+  for (tau in c(0.95, 0.98)) {
+    h       <- bandwidth.rq(tau, n, hs = TRUE)
+    q_upper <- quantile(x, probs = min(tau + h, 1), type = 7)
+    q_lower <- quantile(x, probs = max(tau - h, 0), type = 7)
+    s       <- (q_upper - q_lower) / (2 * h)
+    cat(sprintf(
+      "Year=%d  tau=%.2f  n=%d  h=%.3f  Q(tau+h)=%.3f  Q(tau-h)=%.3f  sparsity=%.1f\n",
+      yr, tau, n, h, q_upper, q_lower, s))
+  }
+}
+# Conclusion: Q(tau+h) hits max(x) = HD833 reading (6-7.4 mg/L) because tau+h > 1.
+# The numerator becomes ~6-7 mg/L instead of ~0.2-0.5, inflating sparsity ~20-100x.
+```
+
+
+
+### estimate & visualize average treatment effect (HD833 removed)
+
+```{r}
+atrazine_data_no_hd833 <- atrazine_data %>%
+  filter(WI.Unique.Well.. != "HD833")
+```
+
+
+#### average causal effect
+
+```{r}
+df_Storet_Description <- data.frame(Storet.Code = c("39033", "46373", "46374", "4442"), 
+                                    Storet.Description = c("ATRAZINE","DE-ETHYL ATRAZINE","DEISOPROPYL ATRAZINE","DIAMINO ATRAZINE"))
+```
+
+```{r}
+# Mirrors mean_data_different_storet but using atrazine_data_no_hd833
+mean_data_different_storet_no_hd833 <- lapply(1:nrow(df_Storet_Description), function(i) {
+  code <- df_Storet_Description$Storet.Code[i]
+  desc <- df_Storet_Description$Storet.Description[i]
+
+  res <- did_mean(atrazine_data_no_hd833, storet = code)
+
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(Chemical = desc)
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Chemical")
+```
+
+```{r}
+# Mirrors mean_DiD_CI but for no-HD833 data
+mean_DiD_CI_no_hd833 <- mean_data_different_storet_no_hd833[, c("Year","Did","SE","Chemical")]
+mean_DiD_CI_no_hd833$lower <- mean_DiD_CI_no_hd833$Did - 1.96 * mean_DiD_CI_no_hd833$SE
+mean_DiD_CI_no_hd833$upper <- mean_DiD_CI_no_hd833$Did + 1.96 * mean_DiD_CI_no_hd833$SE
+mean_DiD_CI_no_hd833 <- mean_DiD_CI_no_hd833[, c("Year","Did","SE","lower","upper","Chemical")]
+
+write.csv(mean_DiD_CI_no_hd833,
+          "~/Desktop/DiD_pesticide/R Code/mean_DiD_CI_no_hd833.csv",
+          row.names = FALSE)
+```
+
+```{r}
+# Dane County atrazine mean DiD (HD833 excluded, consistent with no-HD833 analysis).
+# Uses the same PA_ID filter as df_dane in Sub-Region Analysis, derived from
+# atrazine_data_no_hd833 which is already available at this point.
+df_dane_atrazine_no_hd833 <- atrazine_data_no_hd833 %>%
+  filter(PA_ID_2 %in% c(951301L, 91101L, 962301L, 935704L))
+
+dane_atrazine_no_hd833 <- did_mean(df_dane_atrazine_no_hd833, storet = "39033")$interpolated %>%
+  filter(Year >= 1994 & Year <= 2025) %>%
+  mutate(Series = "Dane Co.") %>%
+  make_solid_segments(group_vars = "Series")
+```
+
+```{r}
+# Colours matched to the figure: one muted/earthy tone per chemical
+chemical_colors <- c(
+  "ATRAZINE"              = "#2b2b2b",
+  "DE-ETHYL ATRAZINE"     = "#4a5a38",
+  "DEISOPROPYL ATRAZINE"  = "#8a7040",
+  "DIAMINO ATRAZINE"      = "#c47878"
+)
+
+# Title-case panel labels matching the figure
+chem_labels <- c(
+  "ATRAZINE"              = "Atrazine",
+  "DE-ETHYL ATRAZINE"     = "De-ethyl atrazine",
+  "DEISOPROPYL ATRAZINE"  = "Deisopropyl atrazine",
+  "DIAMINO ATRAZINE"      = "Diamino atrazine"
+)
+
+chemicals_ordered <- names(chem_labels)
+
+# Shared theme applied to every panel
+panel_theme <- theme_bw() +
+  theme(
+    legend.position    = "none",
+    panel.grid.minor   = element_blank(),
+    panel.grid.major.x = element_line(color = "gray88", linewidth = 0.3, linetype = "dashed"),
+    panel.grid.major.y = element_line(color = "gray88", linewidth = 0.3),
+    axis.title.y       = element_text(size = 16),
+    axis.title.x       = element_blank(),
+    axis.text          = element_text(size = 14),
+    plot.title         = element_text(size = 17, hjust = 0.5, face = "plain"),
+    plot.margin        = margin(4, 10, 2, 6)
+  )
+
+# Two-series colour map used only in the Atrazine panel
+series_colors <- c("All PAs" = "#2b2b2b", "Dane Co." = "#757575")
+
+# Build one plot per chemical so each panel gets its own y-axis label.
+# The Atrazine panel overlays All PAs (statewide) and Dane Co. (sub-region).
+panel_plots_no_hd833 <- lapply(seq_along(chemicals_ordered), function(i) {
+  chem <- chemicals_ordered[i]
+  dat  <- mean_data_different_storet_no_hd833 %>% filter(Chemical == chem)
+
+  if (chem == "ATRAZINE") {
+    # Combine statewide All PAs + Dane Co. into one data frame keyed by Series
+    combined <- bind_rows(
+      dat %>% mutate(Series = "All PAs"),
+      dane_atrazine_no_hd833 %>% mutate(Series = "Dane Co.")
+    ) %>% make_solid_segments(group_vars = "Series")
+
+    p <- ggplot(combined, aes(x = Year, y = Did, color = Series, fill = Series)) +
+      geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.4) +
+      geom_ribbon(aes(ymin = Did - 1.96*SE, ymax = Did + 1.96*SE), alpha = 0.15, color = NA) +
+      # dashed for interpolated years, solid overlay where directly estimated (n >= 10)
+      geom_line(linewidth = 0.5, linetype = "22") +
+      geom_line(data = ~filter(.x, !Interpolated), aes(group = solid_seg),
+                linewidth = 0.5, linetype = "solid") +
+      geom_point(aes(shape = Series), size = 1.5) +
+      scale_color_manual(values = series_colors) +
+      scale_fill_manual(values = series_colors) +
+      scale_shape_manual(values = c("All PAs" = 16, "Dane Co." = 15)) +
+      scale_y_continuous(limits = c(-1, 0.8)) +
+      labs(title = chem_labels[chem], y = "DiD [\u03bcg/L]",
+           color = NULL, fill = NULL, shape = NULL) +
+      panel_theme +
+      theme(legend.position   = c(0.78, 0.78),
+            legend.background = element_rect(fill = "white", color = NA),
+            legend.text       = element_text(size = 12))
+  } else {
+    p <- ggplot(dat, aes(x = Year, y = Did, color = Chemical, fill = Chemical)) +
+      geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.4) +
+      geom_ribbon(aes(ymin = Did - 1.96*SE, ymax = Did + 1.96*SE), alpha = 0.15, color = NA) +
+      # dashed for interpolated years, solid overlay where directly estimated (n >= 10)
+      geom_line(linewidth = 0.5, linetype = "22") +
+      geom_line(data = ~filter(.x, !Interpolated), aes(group = solid_seg),
+                linewidth = 0.5, linetype = "solid") +
+      geom_point(size = 1.5, shape = 16) +
+      scale_color_manual(values = chemical_colors) +
+      scale_fill_manual(values = chemical_colors) +
+      scale_y_continuous(limits = c(-1, 0.8)) +
+      labs(title = chem_labels[chem], y = "DiD [\u03bcg/L]") +
+      panel_theme
+  }
+
+  # Add x-axis label only on the bottom panel
+  if (i == length(chemicals_ordered)) {
+    p <- p + labs(x = "Year") +
+      theme(axis.title.x = element_text(size = 16),
+            plot.margin  = margin(4, 10, 6, 6))
+  }
+  p
+})
+
+fig_mean_did_no_hd833 <- wrap_plots(panel_plots_no_hd833, ncol = 1)
+
+ggsave(
+  filename = "~/Desktop/DiD_pesticide/R Code/mean_DiD_trends_no_hd833.png",
+  plot     = fig_mean_did_no_hd833,
+  width    = 5,
+  height   = 10,
+  dpi      = 300
+)
+```
+
+### estimate & visualize quantile treatment effect (HD833 removed)
+
+```{r}
+# high_qs drives both quantiles_data_no_hd833 and combined_q_data_no_hd833
+# in this section — only the three upper quantiles are plotted here
+high_qs       <- c(0.90, 0.95, 0.98)
+high_q_levels <- paste0(high_qs * 100, "th quantile")
+
+quantiles_data_no_hd833 <- lapply(high_qs, function(q_val) {
+  res <- did_quantile(atrazine_data_no_hd833, storet = "39033", q = q_val)
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(Quantile = paste0(q_val * 100, "% Quantile"))
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Quantile")
+```
+
+```{r}
+# Colours matched to the figure: olive, dusty rose, dark maroon
+quantile_colors <- c(
+  "90th quantile" = "#b5a32a",
+  "95th quantile" = "#c07878",
+  "98th quantile" = "#6e1515"
+)
+
+fig_quantile_no_hd833 <- ggplot(
+    combined_q_data_no_hd833 %>% filter(Quantile %in% high_q_levels),
+    aes(x = Year, y = Did, color = Quantile, fill = Quantile)
+  ) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.4) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), color = NA, alpha = 0.15) +
+  # dashed for interpolated years, solid overlay where directly estimated (n >= 10)
+  geom_line(linewidth = 0.7, linetype = "22") +
+  geom_line(data = ~filter(.x, !Interpolated),
+            aes(group = interaction(Quantile, solid_seg)),
+            linewidth = 0.7, linetype = "solid") +
+  geom_point(size = 1.8, shape = 16) +
+  scale_color_manual(values = quantile_colors) +
+  scale_fill_manual(values = quantile_colors) +
+  labs(
+    title = "Atrazine DiD Quantile",
+    x     = "Year",
+    y     = "DiD [μg/L]",
+    color = NULL,
+    fill  = NULL
+  ) +
+  theme_bw() +
+  theme(
+    plot.title         = element_text(size = 17, hjust = 0.5, face = "bold"),
+    axis.title         = element_text(size = 16),
+    axis.text          = element_text(size = 14),
+    legend.position    = c(0.7, 0.85),
+    legend.background  = element_rect(fill = "white", color = NA),
+    legend.text        = element_text(size = 12),
+    panel.grid.minor   = element_blank(),
+    panel.grid.major.x = element_line(color = "gray88", linewidth = 0.3),
+    panel.grid.major.y = element_line(color = "gray88", linewidth = 0.3)
+  )
+
+fig_quantile_no_hd833
+
+ggsave(
+  filename = "~/Desktop/DiD_pesticide/R Code/quantile_DiD_no_hd833.png",
+  plot     = fig_quantile_no_hd833,
+  width    = 5,
+  height   = 3.6,
+  dpi      = 300
+)
+```
+
+```{r}
+# combined_q_data_no_hd833 covers ALL target_qs so the CSV export is complete.
+# high_qs / high_q_levels are used only to filter the overlay plot below.
+high_qs       <- c(0.90, 0.95, 0.98)
+high_q_levels <- paste0(high_qs * 100, "th quantile")
+
+target_qs <- c(0.25,0.50, 0.75, 0.90, 0.95, 0.98)
+all_q_levels  <- paste0(target_qs * 100, "th quantile")
+
+combined_q_data_no_hd833 <- lapply(target_qs, function(q_val) {
+  res <- did_quantile(atrazine_data_no_hd833, storet = "39033", q = q_val)
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(
+      Quantile = factor(paste0(q_val * 100, "th quantile"), levels = all_q_levels),
+      lower = Did - (1.96 * SE),
+      upper = Did + (1.96 * SE)
+    )
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Quantile")
+```
+
+```{r}
+quantile_DiD_CI_no_hd833 <- combined_q_data_no_hd833[, c("Year","Did","SE","lower","upper","Quantile")]
+write.csv(quantile_DiD_CI_no_hd833,
+          "~/Desktop/DiD_pesticide/R Code/quantile_DiD_CI_no_hd833.csv",
+          row.names = FALSE)
+```
+
+
+### Sub-Region Analysis (HD833 removed)
+
+```{r}
+df_dane_no_hd833 <- df_dane %>%
+  filter(WI.Unique.Well.. != "HD833")
+```
+
+```{r}
+mean_data_different_storet_dane_no_hd833 <- lapply(1:nrow(df_Storet_Description), function(i) {
+  code <- df_Storet_Description$Storet.Code[i]
+  desc <- df_Storet_Description$Storet.Description[i]
+
+  res <- did_mean(df_dane_no_hd833, storet = code)
+
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(Chemical = desc)
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Chemical")
+```
+
+```{r}
+# Mean DiD — patchwork style (one panel per chemical, each with its own y-axis label)
+panel_plots_dane_no_hd833 <- lapply(seq_along(chemicals_ordered), function(i) {
+  chem <- chemicals_ordered[i]
+  dat  <- mean_data_different_storet_dane_no_hd833 %>% filter(Chemical == chem)
+
+  p <- ggplot(dat, aes(x = Year, y = Did, color = Chemical, fill = Chemical)) +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.4) +
+    geom_ribbon(aes(ymin = Did - 1.96*SE, ymax = Did + 1.96*SE), alpha = 0.15, color = NA) +
+    geom_line(linewidth = 0.5, linetype = "22") +
+    geom_line(data = ~filter(.x, !Interpolated), aes(group = solid_seg),
+              linewidth = 0.5, linetype = "solid") +
+    geom_point(size = 1.5, shape = 16) +
+    scale_color_manual(values = chemical_colors) +
+    scale_fill_manual(values = chemical_colors) +
+    scale_y_continuous(limits = c(-1, 0.8)) +
+    labs(title = chem_labels[chem], y = "DiD [μg/L]") +
+    panel_theme
+
+  if (i == length(chemicals_ordered)) {
+    p <- p + labs(x = "Year") +
+      theme(axis.title.x = element_text(size = 16),
+            plot.margin  = margin(4, 10, 6, 6))
+  }
+  p
+})
+
+fig_mean_did_dane_no_hd833 <- wrap_plots(panel_plots_dane_no_hd833, ncol = 1)
+fig_mean_did_dane_no_hd833
+
+ggsave(
+  filename = "~/Desktop/DiD_pesticide/R Code/mean_DiD_trends_dane_no_hd833.png",
+  plot     = fig_mean_did_dane_no_hd833,
+  width    = 5,
+  height   = 10,
+  dpi      = 300
+)
+```
+
+```{r}
+combined_q_data_dane_no_hd833 <- lapply(target_qs, function(q_val) {
+  res <- did_quantile(df_dane_no_hd833, storet = "39033", q = q_val)
+  res$interpolated %>%
+    filter(Year >= 1994 & Year <= 2025) %>%
+    mutate(
+      Quantile = factor(paste0(q_val * 100, "th quantile"),
+                        levels = c("90th quantile", "95th quantile", "98th quantile")),
+      lower = Did - (1.96 * SE),
+      upper = Did + (1.96 * SE)
+    )
+}) %>% bind_rows() %>%
+  make_solid_segments(group_vars = "Quantile")
+```
+
+```{r}
+# Quantile DiD — single-panel overlaid style matching the reference figure
+fig_quantile_dane_no_hd833 <- ggplot(
+    combined_q_data_dane_no_hd833,
+    aes(x = Year, y = Did, color = Quantile, fill = Quantile)
+  ) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.4) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), color = NA, alpha = 0.15) +
+  geom_line(linewidth = 0.7, linetype = "22") +
+  geom_line(data = ~filter(.x, !Interpolated),
+            aes(group = interaction(Quantile, solid_seg)),
+            linewidth = 0.7, linetype = "solid") +
+  geom_point(size = 1.8, shape = 16) +
+  scale_color_manual(values = quantile_colors) +
+  scale_fill_manual(values = quantile_colors) +
+  labs(
+    title = "Atrazine DiD Quantile (Sub-Region)",
+    x     = "Year",
+    y     = "DiD [μg/L]",
+    color = NULL,
+    fill  = NULL
+  ) +
+  theme_bw() +
+  theme(
+    plot.title         = element_text(size = 14, hjust = 0.5, face = "bold"),
+    axis.title         = element_text(size = 13),
+    axis.text          = element_text(size = 12),
+    legend.position    = c(0.82, 0.85),
+    legend.background  = element_rect(fill = "white", color = NA),
+    legend.text        = element_text(size = 11),
+    panel.grid.minor   = element_blank(),
+    panel.grid.major.x = element_line(color = "gray88", linewidth = 0.3),
+    panel.grid.major.y = element_line(color = "gray88", linewidth = 0.3)
+  )
+
+fig_quantile_dane_no_hd833
+
+ggsave(
+  filename = "~/Desktop/DiD_pesticide/R Code/quantile_DiD_dane_no_hd833.png",
+  plot     = fig_quantile_dane_no_hd833,
+  width    = 7,
+  height   = 5,
+  dpi      = 300
+)
+```
+
+```{r}
+quantile_DiD_CI_dane_no_hd833 <- combined_q_data_dane_no_hd833[, c("Year", "Did", "SE", "lower", "upper", "Quantile")]
+mean_DiD_CI_dane_no_hd833 <- mean_data_different_storet_dane_no_hd833[, c("Year", "Did", "SE", "Chemical")]
+mean_DiD_CI_dane_no_hd833$lower <- mean_DiD_CI_dane_no_hd833$Did - 1.96 * mean_DiD_CI_dane_no_hd833$SE
+mean_DiD_CI_dane_no_hd833$upper <- mean_DiD_CI_dane_no_hd833$Did + 1.96 * mean_DiD_CI_dane_no_hd833$SE
+mean_DiD_CI_dane_no_hd833 <- mean_DiD_CI_dane_no_hd833[, c("Year", "Did", "SE", "lower", "upper", "Chemical")]
+```
+
+```{r}
+write.csv(quantile_DiD_CI_dane_no_hd833,
+          "~/Desktop/DiD_pesticide/R Code/quantile_DiD_CI_dane_no_hd833.csv",
+          row.names = FALSE)
+write.csv(mean_DiD_CI_dane_no_hd833,
+          "~/Desktop/DiD_pesticide/R Code/mean_DiD_CI_dane_no_hd833.csv",
+          row.names = FALSE)
+```
+
